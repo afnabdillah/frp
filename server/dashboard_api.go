@@ -17,6 +17,7 @@ package server
 import (
 	"cmp"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"slices"
 
@@ -26,15 +27,25 @@ import (
 	"github.com/fatedier/frp/pkg/config/types"
 	v1 "github.com/fatedier/frp/pkg/config/v1"
 	"github.com/fatedier/frp/pkg/metrics/mem"
+	"github.com/fatedier/frp/pkg/msg"
 	httppkg "github.com/fatedier/frp/pkg/util/http"
 	"github.com/fatedier/frp/pkg/util/log"
 	netpkg "github.com/fatedier/frp/pkg/util/net"
 	"github.com/fatedier/frp/pkg/util/version"
+	"github.com/fatedier/frp/server/proxy"
 )
 
 type GeneralResponse struct {
 	Code int
 	Msg  string
+}
+
+type DisabledProxies struct {
+	Proxies map[string]proxy.Proxy
+}
+
+var disabledProxies = &DisabledProxies{
+	Proxies: map[string]proxy.Proxy{},
 }
 
 func (svr *Service) registerRouteHandlers(helper *httppkg.RouterRegisterHelper) {
@@ -52,6 +63,7 @@ func (svr *Service) registerRouteHandlers(helper *httppkg.RouterRegisterHelper) 
 	subRouter.HandleFunc("/api/serverinfo", svr.apiServerInfo).Methods("GET")
 	subRouter.HandleFunc("/api/proxy/{type}", svr.apiProxyByType).Methods("GET")
 	subRouter.HandleFunc("/api/proxy/{type}/{name}", svr.apiProxyByTypeAndName).Methods("GET")
+	subRouter.HandleFunc("/api/proxy/{type}/{name}", svr.patchProxy).Methods("PATCH")
 	subRouter.HandleFunc("/api/traffic/{name}", svr.apiProxyTraffic).Methods("GET")
 	subRouter.HandleFunc("/api/proxies", svr.deleteProxies).Methods("DELETE")
 
@@ -345,6 +357,85 @@ func (svr *Service) getProxyStatsByTypeAndName(proxyType string, proxyName strin
 	return
 }
 
+func (svr *Service) patchProxyStatusByTypeAndName(proxyType string, proxyName string, status string) (code int, message string) {
+	if status != "offline" && status != "online" {
+		code = 400
+		message = "status must be 'offline' or 'online'"
+	}
+
+	var ctl *Control
+	var ok bool
+	ctl, ok = svr.ctlManager.GetByProxyName(proxyName)
+
+	if !ok {
+		code = 404
+		message = "Control not found"
+		return
+	}
+
+	switch status {
+	case "offline":
+		ctl.msgDispatcher.Send(&msg.CloseProxy{
+			ProxyName: proxyName,
+		})
+		pxy, ok := ctl.pxyManager.GetByName(proxyName)
+
+		if !ok {
+			code = 404
+			message = "Proxy not found"
+			return
+		}
+
+		if _, ok := disabledProxies.Proxies[proxyName]; ok {
+			code = 400
+			message = fmt.Sprintf("proxy name [%s] is already in disabledProxies", proxyName)
+			return
+		}
+
+		disabledProxies.Proxies[proxyName] = pxy
+
+		pxy.Close()
+		ctl.pxyManager.Del(proxyName)
+		mem.ServerMetrics.CloseConnection(proxyName, proxyType)
+		mem.ServerMetrics.CloseProxy(proxyName, proxyType)
+	case "online":
+		// TODO: add online method
+		pxy, ok := disabledProxies.Proxies[proxyName]
+
+		if !ok {
+			code = 400
+			message = fmt.Sprintf("proxy [%s] was never disabled", proxyName)
+			return
+		}
+
+		_, err := pxy.Run()
+		if err != nil {
+			code = 400
+			message = err.Error()
+			return
+		}
+
+		err = ctl.pxyManager.Add(proxyName, pxy)
+
+		if err != nil {
+			code = 400
+			message = err.Error()
+			return
+		}
+
+		mem.ServerMetrics.OpenConnection(proxyName, proxyType)
+		mem.ServerMetrics.NewProxy(proxyName, proxyType)
+		delete(disabledProxies.Proxies, proxyName)
+	}
+
+	log.Infof("Set [%s] [%s] success", proxyName, status)
+
+	code = 200
+	message = "set status success"
+
+	return
+}
+
 // /api/traffic/:name
 type GetProxyTrafficResp struct {
 	Name       string  `json:"name"`
@@ -403,4 +494,41 @@ func (svr *Service) deleteProxies(w http.ResponseWriter, r *http.Request) {
 	}
 	cleared, total := mem.StatsCollector.ClearOfflineProxies()
 	log.Infof("cleared [%d] offline proxies, total [%d] proxies", cleared, total)
+}
+
+// PATCH /api/proxy/:type/:name?status=offline
+func (svr *Service) patchProxy(w http.ResponseWriter, r *http.Request) {
+	res := GeneralResponse{Code: 200}
+	params := mux.Vars(r)
+	proxyType := params["type"]
+	name := params["name"]
+
+	log.Infof("http request: [%s]", r.URL.Path)
+	defer func() {
+		log.Infof("http response [%s] [%s]: code [%d]", r.URL.Path, r.Method, res.Code)
+		w.WriteHeader(res.Code)
+		if len(res.Msg) > 0 {
+			_, _ = w.Write([]byte(res.Msg))
+		}
+	}()
+
+	_, res.Code, res.Msg = svr.getProxyStatsByTypeAndName(proxyType, name)
+	if res.Code != 200 {
+		return
+	}
+
+	status := r.URL.Query().Get("status")
+	if status != "offline" && status != "online" {
+		res.Code = 400
+		res.Msg = "status only support 'offline' or 'online'"
+		return
+	}
+
+	res.Code, res.Msg = svr.patchProxyStatusByTypeAndName(proxyType, name, status)
+
+	// buf, _ := json.Marshal(&proxyStatsResp)
+	// res.Msg = string(buf)
+
+	// cleared, total := mem.StatsCollector.ClearOfflineProxies()
+	// log.Infof("cleared [%d] offline proxies, total [%d] proxies", cleared, total)
 }

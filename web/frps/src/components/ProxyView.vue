@@ -1,19 +1,13 @@
 <template>
   <div>
-    <el-page-header
-      :icon="null"
-      style="width: 100%; margin-left: 30px; margin-bottom: 20px"
-    >
+    <el-page-header :icon="null" style="width: 100%; margin-left: 30px; margin-bottom: 20px">
       <template #title>
         <span>{{ proxyType }}</span>
       </template>
       <template #content> </template>
       <template #extra>
         <div class="flex items-center" style="margin-right: 30px">
-          <el-popconfirm
-            title="Are you sure to clear all data of offline proxies?"
-            @confirm="clearOfflineProxies"
-          >
+          <el-popconfirm title="Are you sure to clear all data of offline proxies?" @confirm="clearOfflineProxies">
             <template #reference>
               <el-button>ClearOfflineProxies</el-button>
             </template>
@@ -23,11 +17,7 @@
       </template>
     </el-page-header>
 
-    <el-table
-      :data="proxies"
-      :default-sort="{ prop: 'name', order: 'ascending' }"
-      style="width: 100%"
-    >
+    <el-table :data="proxies" :default-sort="{ prop: 'name', order: 'ascending' }" style="width: 100%">
       <el-table-column type="expand">
         <template #default="props">
           <ProxyViewExpand :row="props.row" :proxyType="proxyType" />
@@ -37,19 +27,9 @@
       <el-table-column label="Port" prop="port" sortable> </el-table-column>
       <el-table-column label="Connections" prop="conns" sortable>
       </el-table-column>
-      <el-table-column
-        label="Traffic In"
-        prop="trafficIn"
-        :formatter="formatTrafficIn"
-        sortable
-      >
+      <el-table-column label="Traffic In" prop="trafficIn" :formatter="formatTrafficIn" sortable>
       </el-table-column>
-      <el-table-column
-        label="Traffic Out"
-        prop="trafficOut"
-        :formatter="formatTrafficOut"
-        sortable
-      >
+      <el-table-column label="Traffic Out" prop="trafficOut" :formatter="formatTrafficOut" sortable>
       </el-table-column>
       <el-table-column label="ClientVersion" prop="clientVersion" sortable>
       </el-table-column>
@@ -57,29 +37,25 @@
         <template #default="scope">
           <el-tag v-if="scope.row.status === 'online'" type="success">{{
             scope.row.status
-          }}</el-tag>
+            }}</el-tag>
           <el-tag v-else type="danger">{{ scope.row.status }}</el-tag>
         </template>
       </el-table-column>
       <el-table-column label="Operations">
         <template #default="scope">
-          <el-button
-            type="primary"
-            :name="scope.row.name"
-            style="margin-bottom: 10px"
-            @click="dialogVisibleName = scope.row.name; dialogVisible = true"
-            >Traffic
+          <el-button type="primary" :name="scope.row.name" style="margin-bottom: 10px"
+            @click="dialogVisibleName = scope.row.name; dialogVisible = true">Traffic
+          </el-button>
+          <el-button type="warning" :name="scope.row.name" style="margin-bottom: 10px"
+            @click="disableProxy(proxyType, scope.row.name, scope.row.status)">
+            {{ scope.row.status === "online" ? "Disable" : "Enable" }}
           </el-button>
         </template>
       </el-table-column>
     </el-table>
   </div>
 
-  <el-dialog
-    v-model="dialogVisible"
-    destroy-on-close="true"
-    :title="dialogVisibleName"
-    width="700px">
+  <el-dialog v-model="dialogVisible" destroy-on-close="true" :title="dialogVisibleName" width="700px">
     <Traffic :proxyName="dialogVisibleName" />
   </el-dialog>
 </template>
@@ -108,6 +84,34 @@ const formatTrafficIn = (row: BaseProxy, _: TableColumnCtx<BaseProxy>) => {
 
 const formatTrafficOut = (row: BaseProxy, _: TableColumnCtx<BaseProxy>) => {
   return Humanize.fileSize(row.trafficOut)
+}
+
+const disableProxy = (proxyType: string, proxyName: string, status: string) => {
+  const invertedStatus = status === "offline" ? "online" : "offline"
+
+  fetch(`../api/proxy/${proxyType}/${proxyName}?status=${invertedStatus}`, {
+    method: 'PATCH',
+    credentials: 'include',
+  }).then((res) => {
+    if (res.ok) {
+      ElMessage({
+        message: `Successfully ${invertedStatus === "online" ? "enable" : "disable"} ${proxyName}`,
+        type: 'success',
+      })
+      emit('refresh')
+    } else {
+      ElMessage({
+        message: `Failed to ${invertedStatus === "online" ? "enable" : "disable"} ${proxyName}: ` + res.status + ' ' + res.statusText,
+        type: 'warning',
+      })
+    }
+  })
+    .catch((err) => {
+      ElMessage({
+        message: `Failed to ${invertedStatus === "online" ? "enable" : "disable"} ${proxyName}: ` + err.message,
+        type: 'warning',
+      })
+    })
 }
 
 const clearOfflineProxies = () => {

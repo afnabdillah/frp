@@ -84,6 +84,22 @@ func (cm *ControlManager) GetByID(runID string) (ctl *Control, ok bool) {
 	return
 }
 
+func (cm *ControlManager) GetByProxyName(proxyName string) (ctl *Control, ok bool) {
+	cm.mu.RLock()
+	defer cm.mu.RUnlock()
+	for _, control := range cm.ctlsByRunID {
+		for _, proxy := range control.proxies {
+			if proxyName == proxy.GetName() {
+				ctl = control
+				ok = true
+				return
+			}
+		}
+	}
+	ok = false
+	return
+}
+
 func (cm *ControlManager) Close() error {
 	cm.mu.Lock()
 	defer cm.mu.Unlock()
